@@ -642,3 +642,7 @@ sudo tail -f /var/log/slurm/slurmctld.log
 - Original guide and cluster build: **Sahan Prathibha Wijethunga** ([sahanprathibhawije@gmail.com](mailto:sahanprathibhawije@gmail.com))
 - Scripts and updates: **Meshan Nawod** ([meshannawodme@gmail.com](mailto:meshannawodme@gmail.com))
 - Fork and customise the defaults (user, subnet, packages) for your own infrastructure. Issues and pull requests are welcome.
+
+## License
+
+This project is licensed under the GNU General Public License v2.0 or later (GPL-2.0-or-later). See [LICENSE](LICENSE).
