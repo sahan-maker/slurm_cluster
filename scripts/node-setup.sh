@@ -61,18 +61,65 @@ is_ipv4() {
   return 0
 }
 
+# ---------- cluster.conf: answer the questions ONCE ----------
+# If cluster.conf sits next to this script (e.g. on the USB stick), its values are
+# used and those questions are skipped. If it is missing, the answers you type are
+# saved there, so the next machine does not ask again. Delete it to start fresh.
+SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+CONF_FILE="$SCRIPT_DIR/cluster.conf"
+CONF_LOADED=0
+if [ -s "$CONF_FILE" ]; then
+  # shellcheck disable=SC1090
+  . <(tr -d '\r' < "$CONF_FILE") && CONF_LOADED=1
+fi
+# conf_ip_for <node name>: IP written as IP_<name>=... in cluster.conf ('-' becomes '_')
+conf_ip_for() { local v="IP_${1//-/_}"; echo "${!v:-}"; }
+# save_conf: add the answers typed in this run to cluster.conf (values already
+# in the file are never changed), so the next machine does not ask them again.
+save_conf() {
+  local pair k v added=0
+  if [ ! -e "$CONF_FILE" ]; then
+    printf '%s\n' "# cluster.conf - read by setup.sh, node-setup.sh and head-setup.sh." \
+      "# Edit the values; delete this file to be asked again." \
+      "# A node that does not follow the IP pattern gets a line like: IP_node5=10.40.52.199" \
+      > "$CONF_FILE" 2>/dev/null \
+      || { info "Could not save $CONF_FILE (read-only folder?). You will be asked again next time."; return 0; }
+  fi
+  for pair in "CLUSTER_USER=${CUSER:-}" "HEAD_IP=${HEAD_IP:-}" "NODE0_IP=${BASE_IP:-}" \
+              "NODE_PREFIX=${PREFIX:-}" "FIRST_NODE=${START:-}" "LAST_NODE=${END:-}" \
+              "GATEWAY=${GATEWAY:-}" "DNS=${DNS:-}"; do
+    k=${pair%%=*}; v=${pair#*=}
+    [ -n "$v" ] || continue
+    grep -qE "^[[:space:]]*$k=[^[:space:]#]" "$CONF_FILE" 2>/dev/null && continue
+    echo "$k=$v" >> "$CONF_FILE" 2>/dev/null && added=1
+  done
+  [ "$added" -eq 1 ] && info "Saved your answers to $CONF_FILE - the next machine will not ask them again."
+  return 0
+}
+
 trap 'echo; warn "Interrupted by user. Network settings may be half-changed - check with: ip a"; exit 130' INT
 
 # ---------- 1. Inputs ----------
 step "1. Questions"
-read -r -p "Head IP                   (e.g. 10.40.52.183): " HEAD_IP
+HEAD_IP=${HEAD_IP:-}; BASE_IP=${NODE0_IP:-}; PREFIX=${NODE_PREFIX:-}; CUSER=${CLUSTER_USER:-${SUDO_USER:-}}
+START=${FIRST_NODE:-}; END=${LAST_NODE:-}; GATEWAY_CONF=${GATEWAY:-}; DNS_CONF=${DNS:-}
+if [ "$CONF_LOADED" -eq 1 ] && is_ipv4 "$HEAD_IP" && is_ipv4 "$BASE_IP"; then
+  ok "Using $CONF_FILE (head $HEAD_IP, ${PREFIX:-node}0 $BASE_IP)"
+else
+  read -r -p "Head IP                   (e.g. 10.40.52.183): " HEAD_IP
+  read -r -p "IP of node0 (first node)  (e.g. 10.40.52.175): " BASE_IP
+fi
 is_ipv4 "$HEAD_IP" || die "Head IP '$HEAD_IP' is not a valid IPv4 address."
-
-read -r -p "IP of node0 (first node)  (e.g. 10.40.52.175): " BASE_IP
 is_ipv4 "$BASE_IP" || die "node0 IP '$BASE_IP' is not a valid IPv4 address."
 [ "$BASE_IP" != "$HEAD_IP" ] || die "node0 and the head cannot have the same IP ($HEAD_IP)."
 
-read -r -p "This node's name          (e.g. node8): " NODE_NAME
+# The name given in the Ubuntu installer (node0, node1, ...) is the default.
+NAME_DEFAULT=$(hostname -s)
+[[ "$NAME_DEFAULT" =~ ^[a-z][a-z0-9-]*[0-9]$ ]] || NAME_DEFAULT=""
+read -r -p "This node's name          [${NAME_DEFAULT:-e.g. node8}]: " NODE_NAME
+NODE_NAME=${NODE_NAME:-$NAME_DEFAULT}
+# Remember the name prefix (node8 -> node) for cluster.conf.
+[ -n "$PREFIX" ] || PREFIX=$(echo "$NODE_NAME" | sed -E 's/[0-9]+$//')
 [[ "$NODE_NAME" =~ ^[a-z][a-z0-9-]{0,62}$ ]] \
   || die "Invalid node name '$NODE_NAME'. Use lowercase letters, digits and '-', starting with a letter (e.g. node8)."
 
@@ -91,8 +138,10 @@ calc_node_ip() {
 }
 
 # Take the number at the end of the name (node8 -> 8) and calculate the IP.
-NODE_IP_DEFAULT=""
-if [[ "$NODE_NAME" =~ ^(.*[^0-9])([0-9]+)$ ]]; then
+NODE_IP_DEFAULT=$(conf_ip_for "$NODE_NAME")
+if [ -n "$NODE_IP_DEFAULT" ]; then
+  info "IP for $NODE_NAME from cluster.conf: $NODE_IP_DEFAULT"
+elif [[ "$NODE_NAME" =~ ^(.*[^0-9])([0-9]+)$ ]]; then
   NODE_INDEX=$((10#${BASH_REMATCH[2]}))
   if NODE_IP_DEFAULT=$(calc_node_ip "$NODE_INDEX"); then
     info "Calculated IP for $NODE_NAME: $NODE_IP_DEFAULT  (node0 = $BASE_IP, head $HEAD_IP is skipped)"
@@ -112,10 +161,15 @@ is_ipv4 "$NODE_IP" || die "'$NODE_IP' is not a valid IPv4 address (each part mus
 # x.x.x.254 and x.x.2.1). Press Enter to accept, or type your own.
 GATEWAY_DEFAULT="$(echo "$NODE_IP" | cut -d. -f1-3).254"
 DNS_DEFAULT="$(echo "$NODE_IP" | cut -d. -f1-2).2.1"
-read -r -p "Gateway   [$GATEWAY_DEFAULT]: " GATEWAY
-GATEWAY=${GATEWAY:-$GATEWAY_DEFAULT}
-read -r -p "DNS       [$DNS_DEFAULT]: " DNS
-DNS=${DNS:-$DNS_DEFAULT}
+if [ -n "$GATEWAY_CONF" ] && [ -n "$DNS_CONF" ]; then
+  GATEWAY=$GATEWAY_CONF; DNS=$DNS_CONF
+  ok "Gateway $GATEWAY and DNS $DNS from cluster.conf"
+else
+  read -r -p "Gateway   [$GATEWAY_DEFAULT]: " GATEWAY
+  GATEWAY=${GATEWAY:-$GATEWAY_DEFAULT}
+  read -r -p "DNS       [$DNS_DEFAULT]: " DNS
+  DNS=${DNS:-$DNS_DEFAULT}
+fi
 is_ipv4 "$GATEWAY" || die "Gateway '$GATEWAY' is not a valid IPv4 address."
 is_ipv4 "$DNS"     || die "DNS '$DNS' is not a valid IPv4 address."
 
@@ -159,8 +213,9 @@ echo "DNS       : $DNS"
 echo "Interface : $NET_IF"
 echo "Head IP   : $HEAD_IP"
 echo "-----------------------------------------"
-read -r -p "Continue? [y/N]: " OK
-[[ "$OK" =~ ^[Yy]$ ]] || { echo "Cancelled."; exit 0; }
+read -r -p "Continue? [Y/n]: " OK
+[[ "$OK" =~ ^[Nn] ]] && { echo "Cancelled."; exit 0; }
+save_conf
 
 # ---------- 2b. Stop automatic upgrades and sleep ----------
 # Automatic upgrades hold the dpkg lock ("Could not get lock /var/lib/dpkg/lock-frontend")

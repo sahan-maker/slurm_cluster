@@ -102,7 +102,6 @@ fi
 
 # ---------- Mode ----------
 MODE=all; NO_HEAD=0
-SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 for arg in "$@"; do
   case "$arg" in
     all|setup) MODE=all ;;
@@ -119,39 +118,80 @@ for arg in "$@"; do
   esac
 done
 
+# ---------- cluster.conf: answer the questions ONCE ----------
+# If cluster.conf sits next to this script (e.g. on the USB stick), its values are
+# used and those questions are skipped. If it is missing, the answers you type are
+# saved there, so the next machine does not ask again. Delete it to start fresh.
+SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+CONF_FILE="$SCRIPT_DIR/cluster.conf"
+CONF_LOADED=0
+if [ -s "$CONF_FILE" ]; then
+  # shellcheck disable=SC1090
+  . <(tr -d '\r' < "$CONF_FILE") && CONF_LOADED=1
+fi
+# conf_ip_for <node name>: IP written as IP_<name>=... in cluster.conf ('-' becomes '_')
+conf_ip_for() { local v="IP_${1//-/_}"; echo "${!v:-}"; }
+# save_conf: add the answers typed in this run to cluster.conf (values already
+# in the file are never changed), so the next machine does not ask them again.
+save_conf() {
+  local pair k v added=0
+  if [ ! -e "$CONF_FILE" ]; then
+    printf '%s\n' "# cluster.conf - read by setup.sh, node-setup.sh and head-setup.sh." \
+      "# Edit the values; delete this file to be asked again." \
+      "# A node that does not follow the IP pattern gets a line like: IP_node5=10.40.52.199" \
+      > "$CONF_FILE" 2>/dev/null \
+      || { info "Could not save $CONF_FILE (read-only folder?). You will be asked again next time."; return 0; }
+  fi
+  for pair in "CLUSTER_USER=${CUSER:-}" "HEAD_IP=${HEAD_IP:-}" "NODE0_IP=${BASE_IP:-}" \
+              "NODE_PREFIX=${PREFIX:-}" "FIRST_NODE=${START:-}" "LAST_NODE=${END:-}" \
+              "GATEWAY=${GATEWAY:-}" "DNS=${DNS:-}"; do
+    k=${pair%%=*}; v=${pair#*=}
+    [ -n "$v" ] || continue
+    grep -qE "^[[:space:]]*$k=[^[:space:]#]" "$CONF_FILE" 2>/dev/null && continue
+    echo "$k=$v" >> "$CONF_FILE" 2>/dev/null && added=1
+  done
+  [ "$added" -eq 1 ] && info "Saved your answers to $CONF_FILE - the next machine will not ask them again."
+  return 0
+}
+
 # ---------- Inputs ----------
 step "Questions"
-read -r -p "Cluster user [elec_cluster]: " CUSER
-CUSER=${CUSER:-elec_cluster}
-if [ "$MODE" = all ]; then
-read -r -p "Head IP (e.g. 10.40.52.183): " HEAD_IP
+# Values from cluster.conf are used as they are; only missing ones are asked.
+CUSER=${CLUSTER_USER:-}; HEAD_IP=${HEAD_IP:-}; PREFIX=${NODE_PREFIX:-}
+START=${FIRST_NODE:-}; END=${LAST_NODE:-}; BASE_IP=${NODE0_IP:-}
+[ "$CONF_LOADED" -eq 1 ] && info "Reading saved answers from $CONF_FILE"
+if [ -z "$CUSER" ]; then read -r -p "Cluster user [elec_cluster]: " CUSER; CUSER=${CUSER:-elec_cluster}; fi
+[ -n "$HEAD_IP" ] || read -r -p "Head IP (e.g. 10.40.52.183): " HEAD_IP
+if [ -z "$PREFIX" ]; then read -r -p "Node name prefix [node]: " PREFIX; PREFIX=${PREFIX:-node}; fi
+if [ -z "$START" ]; then read -r -p "First node index of the WHOLE cluster [0]: " START; START=${START:-0}; fi
+[ -n "$END" ] || read -r -p "Last node index of the WHOLE cluster (e.g. 14): " END
+[ -n "$BASE_IP" ] || read -r -p "IP of ${PREFIX}0 (e.g. 10.40.52.175; the head's IP is skipped automatically): " BASE_IP
+[ "$CONF_LOADED" -eq 1 ] && ok "Cluster: user $CUSER, head $HEAD_IP, nodes ${PREFIX}${START}..${PREFIX}${END}, ${PREFIX}0 = $BASE_IP"
 is_ipv4 "$HEAD_IP" || die "Head IP '$HEAD_IP' is not a valid IPv4 address."
-fi
-read -r -p "Node name prefix [node]: " PREFIX
-PREFIX=${PREFIX:-node}
 [[ "$PREFIX" =~ ^[a-z][a-z0-9-]*$ ]] || die "Prefix '$PREFIX' is invalid (lowercase letters, digits, '-')."
-read -r -p "First node index of the WHOLE cluster [0]: " START
-START=${START:-0}
-read -r -p "Last node index of the WHOLE cluster (e.g. 14): " END
-[ "$MODE" = all ] && read -r -p "IP of ${PREFIX}0 (e.g. 10.40.52.175; the head's IP is skipped automatically): " BASE_IP
 read -r -s -p "Password (same on all machines): " PASS
 echo
 
 is_int "$START" || die "First node index '$START' is not a number."
 is_int "$END"   || die "Last node index '$END' is not a number (you must enter one)."
 [ "$END" -ge "$START" ] || die "Last index ($END) is smaller than first index ($START)."
-{ [ "$MODE" != all ] || is_ipv4 "$BASE_IP"; } || die "Base IP '$BASE_IP' is not a valid IPv4 address."
+is_ipv4 "$BASE_IP" || die "Base IP '$BASE_IP' is not a valid IPv4 address."
 [ -n "$PASS" ] || die "Password cannot be empty."
 
-if [ "$MODE" = all ]; then
 [ "$BASE_IP" != "$HEAD_IP" ] || die "${PREFIX}0 and the head cannot have the same IP ($HEAD_IP)."
 IP_PREFIX=$(echo "$BASE_IP" | cut -d. -f1-3)
 IP_BASE_LAST=$((10#$(echo "$BASE_IP" | cut -d. -f4)))
 HEAD_LAST=$((10#$(echo "$HEAD_IP" | cut -d. -f4)))
-fi
 
 node_name() { echo "${PREFIX}$1"; }
 declare -A IP_OVERRIDE   # node index -> IP typed by hand (when it does not follow the pattern)
+# IP_<name>=... lines in cluster.conf (nodes that do not follow the pattern)
+for i in $(seq "$START" "$END"); do
+  x=$(conf_ip_for "$(node_name "$i")")
+  [ -z "$x" ] && continue
+  is_ipv4 "$x" || die "cluster.conf: IP_$(node_name "$i")='$x' is not a valid IPv4 address."
+  IP_OVERRIDE[$i]=$x
+done
 # node_ip <index>: IP = node0's IP + index, but the head's IP is skipped.
 # Example: head .183, node0 .175 -> node7 = .182, node8 = .184, node9 = .185
 node_ip() {
@@ -191,8 +231,9 @@ echo "Mode: $MODE"
 for i in $(seq "$SETUP_START" "$SETUP_END"); do
   if [ "$MODE" = all ]; then echo "Node: $(node_name "$i") ($(node_ip "$i"))"; else echo "Node: $(node_name "$i")"; fi
 done
-read -r -p "Continue? [y/N]: " OK
-[[ "$OK" =~ ^[Yy]$ ]] || { echo "Cancelled."; exit 0; }
+read -r -p "Continue? [Y/n]: " OK
+[[ "$OK" =~ ^[Nn] ]] && { echo "Cancelled."; exit 0; }
+save_conf
 
 # Key-based SSH only (never hangs asking for a password) and quiet host-key notices.
 SSH_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes -o LogLevel=ERROR"

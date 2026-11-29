@@ -10,8 +10,44 @@ Built for a Physics lab computational cluster. Every step prints a clear `[ OK ]
 
 ---
 
+## Quick Start (the easy way)
+
+One command on every machine. You type the network details **once**, on the first machine; they are saved in `cluster.conf` on the USB stick and every other machine reuses them.
+
+1. Copy the `scripts/` folder to the USB stick as a folder named **`Slurm`**.
+   Optional: copy `cluster.conf.example` to `cluster.conf` and fill it in now, then no machine asks the IPs at all.
+2. **On every worker** (installed with hostname `node0`, `node1`, ...):
+
+   ```bash
+   sudo mkdir -p /mnt/usb && sudo mount /dev/sdb1 /mnt/usb   # check the name with lsblk
+   bash /mnt/usb/Slurm/setup.sh
+   ```
+
+   The first worker asks for the head IP, node0's IP, gateway and DNS. Every later worker only shows its name (taken from the hostname) and calculated IP: press **Enter** twice. Then `sudo reboot`.
+3. **On the head** (hostname `head`), as your normal user:
+
+   ```bash
+   bash /mnt/usb/Slurm/setup.sh      # choose 1: set up the cluster
+   ```
+
+   It asks for your password (and, once, the number of nodes).
+4. Create `slurm.conf` ([Part C](#part-c-create-slurmconf)), put it in the `Slurm` folder, and run `bash /mnt/usb/Slurm/setup.sh` again: it now offers **2: Start Slurm**. Check with `sinfo`.
+
+| `cluster.conf` key | Meaning |
+| :--- | :--- |
+| `CLUSTER_USER` | Same username on every machine |
+| `HEAD_IP`, `NODE0_IP` | Static IPs; other nodes count up from node0, skipping the head |
+| `NODE_PREFIX`, `FIRST_NODE`, `LAST_NODE` | Node names, e.g. `node`, `0`, `14` for node0..node14 |
+| `GATEWAY`, `DNS` | Network gateway and DNS server |
+| `IP_node5=...` | One line per node that does not follow the IP pattern |
+
+Values already in `cluster.conf` are never asked again; delete the file to start over. The detailed steps below still apply: `setup.sh` just runs `node-setup.sh` or `head-setup.sh` for you.
+
+---
+
 ## Table of Contents
 
+0. [Quick Start (the easy way)](#quick-start-the-easy-way)
 1. [The Cluster](#the-cluster)
 2. [Repository Layout](#repository-layout)
 3. [Requirements](#requirements)
@@ -70,6 +106,8 @@ flowchart LR
 ├── Cluster Setup Generator.html          # Slurm 26.05 Configuration Tool + Cluster Setup Generator (one page)
 ├── index.html                            # opens the generator on GitHub Pages
 ├── scripts/
+│   ├── setup.sh                          # ONE command for every machine: picks the right script below
+│   ├── cluster.conf.example              # fill in once (saved as cluster.conf) so no machine asks the IPs
 │   ├── node-setup.sh                     # run on every worker (first)
 │   ├── head-setup.sh                     # run on the head: setup, then "slurm" and "reboot" modes
 │   └── node-setup-in-head.sh             # optional: head-setup.sh + turns off automatic upgrades on all machines
@@ -566,6 +604,7 @@ The scripts were hardened against the errors that came up on a real 15-node clus
 
 | Script | Run on | Command | Run as | What it does |
 | :--- | :--- | :--- | :--- | :--- |
+| `setup.sh` | Every machine | `bash setup.sh` | normal user | On a worker runs `node-setup.sh` with sudo; on `head` shows a menu (set up / start Slurm / reboot workers). Also fixes Windows line endings on the scripts |
 | `node-setup.sh` | Each worker | `sudo ./node-setup.sh` | root (re-runs itself with sudo) | Stops automatic upgrades and sleep, static IP via netplan (with backup and automatic restore on failure), disables cloud-init network config, network tests, hostname, `/etc/hosts`, OpenSSH, `slurmd` + `slurm-client`, reboot-required warning |
 | `head-setup.sh` | Head | `bash ./head-setup.sh` | normal user | **Setup:** reachability check, passwordless SSH, Chrony, `/etc/hosts`, `slurm-wlm`, Munge key sync, NFS; optional single-node mode. **`slurm` mode:** pre-flight check per node, `slurm.conf` sync, directories, starts `slurmd` and `slurmctld`, node state report. **`reboot` mode:** asks for the password once, warns about running jobs, skips unreachable nodes, reboots the rest in parallel (`--no-head` never asks about the head) |
 | `node-setup-in-head.sh` | Head | `bash ./node-setup-in-head.sh` | normal user | Same as `head-setup.sh`, plus turns off unattended-upgrades on the head and on every node before installing anything |
@@ -574,6 +613,7 @@ Notes:
 
 - The scripts assume a **/24 network**.
 - A node that fails an early check is skipped; the others continue, and a summary is printed at the end.
+- Answers are saved to `cluster.conf` next to the scripts and read by all of them. The password is never saved.
 - The password you type is kept only in memory during the run and wiped on exit.
 - Backups are kept: `/etc/hosts.bak` and `/etc/netplan/*.bak.<timestamp>`.
 - `head-setup.sh` and `node-setup-in-head.sh` are alternatives. You do not need to run both.
