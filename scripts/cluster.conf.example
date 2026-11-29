@@ -1,0 +1,16 @@
+# cluster.conf - fill this in ONCE, save it as "cluster.conf" next to the scripts
+# (on the USB stick). Then setup.sh / node-setup.sh / head-setup.sh skip these
+# questions on every machine. If you skip this step, the first script you run
+# asks the questions and writes cluster.conf for you.
+
+CLUSTER_USER=elec_cluster     # same username on every machine
+HEAD_IP=10.40.52.183          # static IP of the head node
+NODE0_IP=10.40.52.175         # static IP of node0; others count up, skipping HEAD_IP
+NODE_PREFIX=node              # node0, node1, ...
+FIRST_NODE=0                  # first node number of the WHOLE cluster
+LAST_NODE=14                  # last node number of the WHOLE cluster
+GATEWAY=10.40.52.254          # leave empty to be asked (default x.x.x.254)
+DNS=10.40.2.1                 # leave empty to be asked (default x.x.2.1)
+
+# A node that does not follow the IP pattern gets its own line:
+# IP_node5=10.40.52.199
